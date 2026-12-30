@@ -34,7 +34,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: "8763719584:AAEnuTkkBmZpUdI0oMf4s-yiYDp6xuIi2rw"
           TELEGRAM_CHAT_ID: "8470288692"
         run: |
-          timeout --signal=INT 21000 python3 santa_github_auto_v17.py || true
+          timeout --signal=INT 21000 python3 Santa_github_auto_v17.py || true
 
       - name: Save santa_render_state.json to repo
         if: always()
