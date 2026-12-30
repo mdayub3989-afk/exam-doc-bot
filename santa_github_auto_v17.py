@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """
-Santa Catch — GitHub Actions High-RAM Multi-Account Autonomous Bot (v17).
+Santa Catch — GitHub Actions High-RAM Multi-Account Autonomous Bot (v18).
 
-CRITICAL FIX in v17:
-- Fixed the permanent DEADLOCK in `My Status` (`/status`) handler:
-  `with state_lock:` was calling `active_phones()`, which ALSO acquired
-  `state_lock` (a non-reentrant `threading.Lock()`). That froze the entire
-  bot permanently every single time `My Status` was pressed or queued!
-- Switched `state_lock` to `threading.RLock()` (reentrant) AND moved
-  `active_phones()` outside the lock in `My Status`.
-- Kept all v16 features: HTTP GET `getUpdates` with `Connection: close`,
-  startup `deleteWebhook`, stdout live logging, new bot token, clean
-  SIGINT/SIGTERM state save for GitHub Actions.
+Updates in v18:
+- Added `play_batch_round(phone, batch_size=3)` to merge 3 rapid plays per logical round (R1/10 .. R10/10).
+- Added `last4_phone()` (`••3150` style) for clean dashboard logs.
+- Added `"Site unlocked! Auto-started R1/10"` and per-round balance logs:
+  `••3150 → ✅ R1/10 Claimed +300 coins (Bal: 19500)`.
+- Kept all v17 fixes: `threading.RLock()` deadlock fix, HTTP GET `getUpdates`
+  with `Connection: close`, startup `deleteWebhook`, stdout live logging,
+  clean SIGINT/SIGTERM state save for GitHub Actions.
 """
 import datetime
 import json
@@ -43,6 +41,7 @@ BOT_TOKEN = os.environ.get(
 ).strip()
 OWNER_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "8470288692").strip()
 DEFAULT_ALERT = float(os.environ.get("MAX_SCORE_ALERT", "200"))
+DEFAULT_WORKERS = int(os.environ.get("WORKERS_PER_ACCOUNT", "1"))
 
 if not BOT_TOKEN or not OWNER_CHAT_ID:
     raise SystemExit("TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are required.")
@@ -53,7 +52,8 @@ MENU = {
         [{"text": "🎯 Single Play"}, {"text": "👥 Accounts"}],
         [{"text": "➕ Add Account"}, {"text": "💰 All Balances"}],
         [{"text": "👤 My Status"}, {"text": "🎯 Max Score Alert"}],
-        [{"text": "🛑 Stop All"}, {"text": "❓ Help"}],
+        [{"text": "⚡ Workers"}, {"text": "🛑 Stop All"}],
+        [{"text": "❓ Help"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -70,6 +70,7 @@ MENU_COMMANDS = {
     "💰 all balances", "/balance",
     "👤 my status", "/status",
     "🎯 max score alert", "/setmax",
+    "⚡ workers", "/workers", "/worker",
     "🛑 stop all", "/stop",
 }
 
@@ -103,6 +104,11 @@ def mask_phone(phone):
     return ph
 
 
+def last4_phone(phone):
+    ph = str(phone or "")
+    return f"••{ph[-4:]}" if len(ph) >= 4 else ph
+
+
 def fmt_wait(sec):
     s = max(0, int(sec))
     m, s = divmod(s, 60)
@@ -120,6 +126,7 @@ def load_state():
         "pending_device_id": "",
         "hourly_auto": True,
         "max_score_alert": DEFAULT_ALERT,
+        "workers_per_account": DEFAULT_WORKERS,
         "total_plays_done": 0,
         "last_update_id": 0,
     }
@@ -306,13 +313,14 @@ def build_dashboard_text():
 
     log_text = "\n".join(logs) if logs else "Waiting for first round..."
     return (
-        f"🚀 <b>AUTO MODE (GitHub v17)</b>\n"
-        f"📈 Earned: <b>{earned:,.0f} pts</b>\n"
+        f"🚀 <b>AUTO MODE (GitHub v18)</b>\n"
+        f"📈 Earned: <b>{earned:,.0f} coins</b>\n"
         f"✅ {ok_cnt} OK · ❌ {fail_cnt} fail · 👥 {n_acc} accounts\n"
         f"💰 Total: <b>{total_pts:,.0f} pts</b>\n"
         f"{wait_block}"
         f"{status_line}\n\n"
-        f"<pre>{log_text}</pre>"
+        f"📋 <b>Recent Activity</b>\n"
+        f"<blockquote>{log_text}</blockquote>"
     )
 
 
@@ -335,12 +343,12 @@ def push_dashboard(force=False):
 
 
 def add_dash_log(line, earned_add=0.0, ok_add=0, fail_add=0, force=True):
-    ts = now_ist().strftime("%H:%M:%S")
+    ts = now_ist().strftime("%H:%M")
     with dash_lock:
         dash["earned"] += float(earned_add)
         dash["ok"] += int(ok_add)
         dash["fail"] += int(fail_add)
-        dash["logs"].append(f"[{ts}] {line}")
+        dash["logs"].append(f"{ts} {line}")
     push_dashboard(force=force)
 
 
@@ -492,26 +500,109 @@ def play_one_round(phone, stop_evt=None):
     return {"ok": False, "reason": msg, "fatal": False}
 
 
-def account_auto_worker(phone):
+def play_batch_round(phone, batch_size=3, stop_evt=None):
+    """Ek round mein batch_size (default 3) plays khel kar total points return karta hai."""
+    total_pts = 0.0
+    total_score = 0.0
+    last_bal = 0.0
+    plays_ok = 0
+
+    for i in range(batch_size):
+        if stop_evt and stop_evt.is_set():
+            if plays_ok > 0:
+                break
+            return {"ok": False, "reason": "STOPPED", "fatal": True}
+
+        res = play_one_round(phone, stop_evt=stop_evt)
+        if res.get("ok"):
+            plays_ok += 1
+            total_pts += float(res.get("points") or 0.0)
+            total_score += float(res.get("score") or 0.0)
+            last_bal = float(res.get("balance") or last_bal)
+            if i < batch_size - 1:
+                if stop_evt and stop_evt.wait(random.uniform(8.0, 15.0)):
+                    break
+        else:
+            reason = res.get("reason", "Error")
+            if plays_ok == 0:
+                return res
+            return {
+                "ok": True,
+                "score": total_score,
+                "points": total_pts,
+                "balance": last_bal,
+                "plays_ok": plays_ok,
+                "limit_after": (reason == "LIMIT_HIT"),
+                "stop_after": (reason in ("STOPPED", "TOKEN_INVALID")),
+            }
+
+    return {
+        "ok": True,
+        "score": total_score,
+        "points": total_pts,
+        "balance": last_bal,
+        "plays_ok": plays_ok,
+        "limit_after": False,
+        "stop_after": False,
+    }
+
+
+def account_auto_worker(phone, worker_id=1):
     rng = random.Random()
-    mp = mask_phone(phone)
+    base_tag = last4_phone(phone)
+    with state_lock:
+        w_cnt = max(1, int(state.get("workers_per_account", DEFAULT_WORKERS)))
+    tag = f"{base_tag}[W{worker_id}]" if w_cnt > 1 else base_tag
+    round_num = 1
+    max_rounds = 10
+    first_after_unlock = True
+
     while not auto_stop_event.is_set() and not shutdown_event.is_set():
         with state_lock:
             if not state.get("hourly_auto", False) or phone not in state.get("accounts", {}):
                 break
             if not state["accounts"][phone].get("token"):
                 break
+            cur_w = max(1, int(state.get("workers_per_account", DEFAULT_WORKERS)))
+        if worker_id > cur_w:
+            break
+        tag = f"{base_tag}[W{worker_id}]" if cur_w > 1 else base_tag
 
-        res = play_one_round(phone, stop_evt=auto_stop_event)
+        if first_after_unlock:
+            add_dash_log(f"{tag} → 🔁 Site unlocked! Auto-started R{round_num}/{max_rounds}")
+            first_after_unlock = False
+
+        res = play_batch_round(phone, batch_size=3, stop_evt=auto_stop_event)
+
         if res.get("ok"):
             with dash_lock:
-                dash["waiting"].pop(phone, None)
-                new_earned = dash["earned"] + float(res["points"])
+                dash["waiting"].pop((phone, worker_id), None)
+            pts_gain = int(res["points"])
+            bal_now = int(res["balance"])
             add_dash_log(
-                f"{mp} +{int(res['points'])} pts (earned {int(new_earned):,})",
+                f"{tag} → ✅ R{round_num}/{max_rounds} Claimed +{pts_gain} coins (Bal: {bal_now})",
                 earned_add=res["points"],
-                ok_add=1,
+                ok_add=res.get("plays_ok", 1),
             )
+            round_num = 1 if round_num >= max_rounds else round_num + 1
+
+            if res.get("stop_after"):
+                break
+            if res.get("limit_after"):
+                wait_sec = seconds_until_next_hour()
+                resume_epoch = time.time() + wait_sec
+                resume_hhmm = datetime.datetime.fromtimestamp(resume_epoch, tz=IST).strftime("%H:%M")
+                with dash_lock:
+                    dash["waiting"][(phone, worker_id)] = resume_epoch
+                add_dash_log(f"{tag} → ⏳ Limit — resume in {fmt_wait(wait_sec)} ({resume_hhmm})")
+                round_num = 1
+                first_after_unlock = True
+                if auto_stop_event.wait(wait_sec):
+                    break
+                with dash_lock:
+                    dash["waiting"].pop((phone, worker_id), None)
+                continue
+
             if auto_stop_event.wait(rng.uniform(2.5, 4.0)):
                 break
         else:
@@ -519,27 +610,38 @@ def account_auto_worker(phone):
             if reason == "STOPPED":
                 break
             if reason == "TOKEN_INVALID":
-                add_dash_log(f"{mp} token expired — re-login needed", fail_add=1)
+                add_dash_log(f"{tag} → ❌ token expired — re-login needed", fail_add=1)
                 break
             if reason == "LIMIT_HIT":
                 wait_sec = seconds_until_next_hour()
                 resume_epoch = time.time() + wait_sec
                 resume_hhmm = datetime.datetime.fromtimestamp(resume_epoch, tz=IST).strftime("%H:%M")
                 with dash_lock:
-                    dash["waiting"][phone] = resume_epoch
-                add_dash_log(f"{mp} limit — auto-resume in {fmt_wait(wait_sec)} ({resume_hhmm})")
+                    dash["waiting"][(phone, worker_id)] = resume_epoch
+                add_dash_log(f"{tag} → ⏳ Limit — resume in {fmt_wait(wait_sec)} ({resume_hhmm})")
+                round_num = 1
+                first_after_unlock = True
                 if auto_stop_event.wait(wait_sec):
                     break
                 with dash_lock:
-                    dash["waiting"].pop(phone, None)
+                    dash["waiting"].pop((phone, worker_id), None)
                 continue
-            retry_delay = 4.0 if "quicker" in str(reason).lower() else 5.0
-            add_dash_log(f"{mp} retry: {str(reason)[:28]}", fail_add=1, force=False)
+
+            rl = str(reason).lower()
+            if "invalid" in rl:
+                retry_delay = random.uniform(20.0, 35.0)
+            elif "server" in rl or "http_5" in rl:
+                retry_delay = random.uniform(15.0, 25.0)
+            elif "quicker" in rl:
+                retry_delay = random.uniform(8.0, 12.0)
+            else:
+                retry_delay = random.uniform(8.0, 15.0)
+            add_dash_log(f"{tag} → ⚠️ retry ({int(retry_delay)}s): {str(reason)[:22]}", fail_add=1, force=False)
             if auto_stop_event.wait(retry_delay):
                 break
 
     with dash_lock:
-        dash["waiting"].pop(phone, None)
+        dash["waiting"].pop((phone, worker_id), None)
 
 
 def start_all_auto_workers(reset_dashboard=False):
@@ -558,13 +660,18 @@ def start_all_auto_workers(reset_dashboard=False):
     if not phones:
         return
 
+    with state_lock:
+        w_per_acc = max(1, int(state.get("workers_per_account", DEFAULT_WORKERS)))
+
     for ph in phones:
-        t = auto_threads.get(ph)
-        if t is None or not t.is_alive():
-            nt = threading.Thread(target=account_auto_worker, args=(ph,), daemon=True)
-            auto_threads[ph] = nt
-            nt.start()
-            time.sleep(0.4)
+        for wid in range(1, w_per_acc + 1):
+            key = (ph, wid)
+            t = auto_threads.get(key)
+            if t is None or not t.is_alive():
+                nt = threading.Thread(target=account_auto_worker, args=(ph, wid), daemon=True)
+                auto_threads[key] = nt
+                nt.start()
+                time.sleep(0.3)
     push_dashboard(force=True)
 
 
@@ -596,8 +703,8 @@ def single_play_worker():
 
 def help_message():
     return (
-        "🎮 Santa Catch GitHub Bot (Multi-Account v17)\n\n"
-        "🚀 Auto Mode — sabhi accounts par independent live-edit dashboard (limit aate hi auto-resume timer ke sath).\n"
+        "🎮 Santa Catch GitHub Bot (Multi-Account v18)\n\n"
+        "🚀 Auto Mode — sabhi accounts par 3-play batch round (R1/10) live dashboard ke sath.\n"
         "🎮 Play All — Auto Mode dashboard start/refresh karta hai.\n"
         "🎯 Single Play — sirf 1 game khelta hai (~34s), lock ke sath.\n"
         "➕ Add Account — 10-digit number + 4-digit WhatsApp OTP se naya account jodo.\n"
@@ -605,6 +712,7 @@ def help_message():
         "💰 All Balances — live balance & ₹ value.\n"
         "👤 My Status — scheduler, IST time aur total plays.\n"
         "🎯 Max Score Alert — score cap set karo (default 200, max 2500).\n"
+        "⚡ Workers — ek account par ek saath kitne plays/workers chalein (default 1, max 5).\n"
         "🛑 Stop All — sabhi running threads band."
     )
 
@@ -621,7 +729,7 @@ def handle(message):
         clear_pending()
 
     if text in ("/start", "/help", "❓ help"):
-        send("👋 Santa Catch GitHub Bot v17 online!\nNeeche se option choose karo.")
+        send("👋 Santa Catch GitHub Bot v18 online!\nNeeche se option choose karo.")
         send(help_message())
         return
 
@@ -724,6 +832,24 @@ def handle(message):
         send(f"🎯 Max score cap set to {value:g}.")
         return
 
+    if pending == "workers":
+        try:
+            w_val = int(raw)
+            if not 1 <= w_val <= 5:
+                raise ValueError
+        except ValueError:
+            send("Valid number bhejo 1 se 5 ke beech, e.g. 1, 2 ya 3.")
+            return
+        with state_lock:
+            state["workers_per_account"] = w_val
+            state["pending"] = ""
+            auto_on = bool(state.get("hourly_auto", False))
+        save_state()
+        if auto_on and active_phones():
+            start_all_auto_workers(reset_dashboard=False)
+        send(f"⚡ Workers per account set to {w_val} (default 1).")
+        return
+
     if text in ("🚀 auto mode", "⏰ hourly auto", "/hourly", "/auto", "🎮 play all", "/playall", "/play"):
         if not active_phones():
             send("Pehle ➕ Add Account karke kam se kam 1 verified account jodo.")
@@ -768,24 +894,41 @@ def handle(message):
             send("\n".join(lines))
     elif text in ("👤 my status", "/status"):
         n_acc = len(active_phones())
+        total_pts = total_balance_all()
         with state_lock:
             h_on = state.get("hourly_auto", False)
             tot_p = state.get("total_plays_done", 0)
             cap = state.get("max_score_alert", DEFAULT_ALERT)
-        ts = now_ist().strftime("%I:%M %p IST")
+        with dash_lock:
+            d_ok = dash["ok"]
+            d_fail = dash["fail"]
+            d_earned = dash["earned"]
+            d_wait = len(dash["waiting"])
+        ts = now_ist().strftime("%d %b %Y, %I:%M:%S %p IST")
         send(
-            "👤 Bot Status (GitHub v17)\n"
-            f"Current Time: {ts}\n"
-            f"Auto Mode: {'ON ✅' if h_on else 'OFF 🛑'}\n"
-            f"Active Accounts: {n_acc}\n"
-            f"Total Plays Done: {tot_p}\n"
-            f"Max Score Cap: {cap}"
+            "📊 Admin Analytics & Status (GitHub v18)\n"
+            f"🕒 Time: {ts}\n"
+            f"⚙️ Auto Mode: {'ON ✅' if h_on else 'OFF 🛑'}\n"
+            f"👥 Active Accounts: {n_acc} (Waiting: {d_wait})\n"
+            f"💰 Total Balance: {total_pts:,.1f} pts (₹{total_pts/100:,.2f})\n"
+            f"📈 Session Earned: {d_earned:,.0f} coins\n"
+            f"✅ OK: {d_ok} · ❌ Fail: {d_fail}\n"
+            f"🎮 Total Plays Done: {tot_p}\n"
+            f"🎯 Max Score Cap: {cap:g}\n"
+            f"⚡ Workers / Account: {int(state.get('workers_per_account', DEFAULT_WORKERS))}\n"
+            "⏱ Batch Delay: 8–15s | Invalid Backoff: 20–35s"
         )
     elif text in ("🎯 max score alert", "/setmax"):
         with state_lock:
             state["pending"] = "max"
         save_state()
         send("🎯 Max score cap bhejo (120 se 2500 tak, default 200):")
+    elif text in ("⚡ workers", "/workers", "/worker"):
+        with state_lock:
+            cur_w = int(state.get("workers_per_account", DEFAULT_WORKERS))
+            state["pending"] = "workers"
+        save_state()
+        send(f"⚡ Abhi har account par {cur_w} worker chal raha hai.\nNaya number bhejo (1 se 5 tak, default 1):")
     else:
         send("Unknown option. Tap ❓ Help.")
 
@@ -804,12 +947,12 @@ def main():
 
     wh = tg("deleteWebhook", {"drop_pending_updates": False}, timeout=12)
     print(f"deleteWebhook: {wh.get('ok')} ({wh.get('description', '')})", flush=True)
-    print("Santa GitHub Actions Bot v17 started.", flush=True)
+    print("Santa GitHub Actions Bot v18 started.", flush=True)
 
     ts = now_ist().strftime("%I:%M %p IST")
     n_acc = len(active_phones())
     send(
-        f"🟢 GitHub Bot v17 online ({ts})\n"
+        f"🟢 GitHub Bot v18 online ({ts})\n"
         f"Saved Accounts: {n_acc} | Auto Mode: {'ON ✅' if state.get('hourly_auto') else 'OFF'} | Max Cap: {state.get('max_score_alert', DEFAULT_ALERT):g}"
     )
     if state.get("hourly_auto") and n_acc > 0:
@@ -852,7 +995,7 @@ def main():
             time.sleep(3)
 
     save_state()
-    print("Santa GitHub Bot v17 exited cleanly.", flush=True)
+    print("Santa GitHub Bot v18 exited cleanly.", flush=True)
 
 
 if __name__ == "__main__":
