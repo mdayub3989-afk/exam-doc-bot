@@ -3,9 +3,9 @@
     "9310567258": {
       "token": "eyJtIjoyOTE5MiwicCI6NH0:1xiRlH:unUX1H2q0a0XoOS7krGQaagNkgA",
       "device_id": "c4ec02f1-2234-4c89-a8a2-2fcb6795443d",
-      "last_balance": 31500.0,
+      "last_balance": 38100.0,
       "best_score": 349.0,
-      "plays_done": 183
+      "plays_done": 249
     }
   },
   "pending": "",
@@ -13,7 +13,7 @@
   "pending_device_id": "",
   "hourly_auto": true,
   "max_score_alert": 200.0,
-  "workers_per_account": 1,
-  "total_plays_done": 305,
-  "last_update_id": 832411213
+  "total_plays_done": 371,
+  "last_update_id": 832411218,
+  "workers_per_account": 1
 }
