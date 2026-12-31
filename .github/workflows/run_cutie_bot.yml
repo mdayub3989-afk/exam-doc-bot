@@ -1,0 +1,35 @@
+name: Run Cutie Dash Bot
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_name:
+        description: 'Python script filename in repo root'
+        required: true
+        default: 'cutie_otp_bot-v10.py'
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyTelegramBotAPI requests
+
+      - name: Run Cutie Dash Bot
+        env:
+          PYTHONUNBUFFERED: '1'
+          CUTIE_BOT_TOKEN: ${{ secrets.CUTIE_BOT_TOKEN }}
+        run: |
+          python "${{ github.event.inputs.script_name }}"
