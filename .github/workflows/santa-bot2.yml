@@ -1,9 +1,9 @@
-name: Yoga Bot 6H Auto
+name: Santa Bot 6H Auto
 
 on:
   workflow_dispatch:
   schedule:
-    # Backup safety net: agar kabhi auto-retrigger miss ho jaye toh har 6 ghante mein utha dega
+    # Backup safety net: har 6 ghante mein utha dega
     - cron: '0 */6 * * *'
 
 concurrency:
@@ -42,6 +42,7 @@ jobs:
           if [ -f santa_render_state.json ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git pull --rebase origin HEAD || true
             git add santa_render_state.json
             if ! git diff --staged --quiet; then
               git commit -m "chore: save santa bot state [skip ci]"
@@ -58,10 +59,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "Triggering next Santa Bot run immediately..."
-          curl -fsSL -X POST \
+          curl -sS -i -X POST \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/santa-bot.yml/dispatches" \
-            -d '{"ref":"${{ github.ref_name }}"}'
+            -d '{"ref":"main"}'
           echo "Next run dispatched."
