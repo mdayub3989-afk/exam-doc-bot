@@ -25,9 +25,9 @@
   "pending": "",
   "pending_phone": "",
   "pending_device_id": "",
-  "hourly_auto": true,
+  "hourly_auto": false,
   "max_score_alert": 200.0,
   "total_plays_done": 755,
-  "last_update_id": 832411285,
+  "last_update_id": 832411294,
   "workers_per_account": 1
 }
