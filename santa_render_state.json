@@ -3,23 +3,23 @@
     "9310567258": {
       "token": "eyJtIjoyOTE5MiwicCI6NH0:1xiRlH:unUX1H2q0a0XoOS7krGQaagNkgA",
       "device_id": "c4ec02f1-2234-4c89-a8a2-2fcb6795443d",
-      "last_balance": 79300.0,
+      "last_balance": 86100.0,
       "best_score": 349.0,
-      "plays_done": 431
+      "plays_done": 489
     },
     "8922847575": {
       "token": "eyJtIjo0NTk3OCwicCI6NH0:1xjgxi:F5IqttdrVZw5WucAPQzuQPYzR4Q",
       "device_id": "486780a4-6333-4558-80d1-88fcbcb3eb48",
-      "last_balance": 1200.0,
-      "best_score": 193.0,
-      "plays_done": 12
+      "last_balance": 7200.0,
+      "best_score": 236.0,
+      "plays_done": 72
     },
     "8102260948": {
       "token": "eyJtIjo0NjAwOCwicCI6NH0:1xjh49:oePNuzwHr8TdZEUIbhq7Js_VUSM",
       "device_id": "6c511898-74f9-4876-ba6d-af6b38bb65f8",
-      "last_balance": 1200.0,
-      "best_score": 190.0,
-      "plays_done": 12
+      "last_balance": 7200.0,
+      "best_score": 233.5,
+      "plays_done": 72
     }
   },
   "pending": "",
@@ -27,7 +27,7 @@
   "pending_device_id": "",
   "hourly_auto": true,
   "max_score_alert": 200.0,
-  "total_plays_done": 577,
-  "last_update_id": 832411277,
+  "total_plays_done": 755,
+  "last_update_id": 832411285,
   "workers_per_account": 1
 }
